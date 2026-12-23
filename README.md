@@ -1,2 +1,2 @@
-# You should install numpy, Scipy and matplotlib #
+# Requirements
 pip install numpy scipy matplotlib
