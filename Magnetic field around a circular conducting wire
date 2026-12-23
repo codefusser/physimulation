@@ -1,0 +1,132 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
+from scipy.special import ellipk, ellipe
+
+MU_0 = 4.0e-7 * np.pi  # Vacuum permeability (T·m/A)
+
+
+def loop_bfield(r, z, R, z0, I):
+    """
+    Exact magnetic field (Br, Bz) of a single circular current loop
+    of radius R centered at (r=0, z=z0) carrying current I (amperes).
+    Uses complete elliptic integrals K(m) and E(m) where m = k^2.
+    """
+    r_abs = np.abs(r)
+    dz = z - z0
+
+    # Avoid exact division by zero at the wire cross-section (r=R, dz=0)
+    alpha_sq = (R + r_abs) ** 2 + dz ** 2
+    beta_sq = (R - r_abs) ** 2 + dz ** 2
+    alpha = np.sqrt(alpha_sq)
+    denom = np.maximum(beta_sq, 1e-12)
+
+    m = np.clip((4.0 * R * r_abs) / alpha_sq, 0.0, 1.0 - 1e-12)
+    K_m = ellipk(m)
+    E_m = ellipe(m)
+
+    prefactor = (MU_0 * I) / (2.0 * np.pi * alpha)
+
+    # Axial component Bz
+    Bz = prefactor * (K_m + ((R ** 2 - r_abs ** 2 - dz ** 2) / denom) * E_m)
+
+    # Radial component Br (handle r -> 0 safely)
+    Br = np.zeros_like(r_abs)
+    mask = r_abs > 1e-9
+    Br[mask] = (
+        prefactor[mask]
+        * (dz[mask] / r_abs[mask])
+        * (-K_m[mask] + ((R ** 2 + r_abs[mask] ** 2 + dz[mask] ** 2) / denom[mask]) * E_m[mask])
+    )
+    # Mirror sign for negative r coordinates in the cross-section plot
+    Br = np.where(r >= 0, Br, -Br)
+
+    return Br, Bz
+
+
+def multi_coil_bfield(r, z, n_coils=3, R=1.0, spacing_ratio=0.866, I=5.0, opposing=False):
+    """
+    Superposition of n_coils coaxial circular coils.
+    Default matches the Maxwell 3-coil setup (d/R = 0.866, I = 5.0 A).
+    """
+    d = spacing_ratio * R
+    # Center the coil array around z = 0
+    z_positions = (np.arange(n_coils) - (n_coils - 1) / 2.0) * d
+
+    Br_total = np.zeros_like(r, dtype=float)
+    Bz_total = np.zeros_like(z, dtype=float)
+
+    for idx, z0 in enumerate(z_positions):
+        coil_current = -I if (opposing and idx % 2 == 1) else I
+        br, bz = loop_bfield(r, z, R, z0, coil_current)
+        Br_total += br
+        Bz_total += bz
+
+    return Br_total, Bz_total, z_positions
+
+
+def main():
+    # --- Configuration (matches your current Maxwell 3-coil view) ---
+    n_coils = 3
+    R = 1.0              # coil radius (m)
+    spacing_ratio = 0.866  # d / R
+    I = 5.0              # current (A)
+    opposing = False     # set True for alternating/anti-Helmholtz polarity
+
+    # 2D cross-section grid: horizontal = z, vertical = r
+    z_vals = np.linspace(-3.0, 3.0, 300)
+    r_vals = np.linspace(-2.5, 2.5, 250)
+    Z, R_grid = np.meshgrid(z_vals, r_vals)
+
+    Br, Bz, z_positions = multi_coil_bfield(
+        R_grid, Z, n_coils=n_coils, R=R, spacing_ratio=spacing_ratio, I=I, opposing=opposing
+    )
+    B_mag_uT = np.sqrt(Br ** 2 + Bz ** 2) * 1e6  # convert Tesla to microtesla
+
+    # --- Plot ---
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(13, 5.5), gridspec_kw={"width_ratios": [2.2, 1]}
+    )
+
+    # Left: 2D magnetic field magnitude heatmap + streamlines
+    im = ax1.pcolormesh(
+        Z, R_grid, B_mag_uT,
+        shading="auto",
+        cmap="inferno",
+        norm=LogNorm(vmin=np.percentile(B_mag_uT, 5), vmax=np.percentile(B_mag_uT, 99)),
+    )
+    ax1.streamplot(
+        z_vals, r_vals, Bz, Br,
+        color="white", linewidth=0.9, density=1.6, arrowsize=1.0, arrowstyle="->"
+    )
+
+    # Mark coil wire cross-sections (⊙ current out of page, ⊗ current into page)
+    for idx, z0 in enumerate(z_positions):
+        is_neg = opposing and idx % 2 == 1
+        ax1.plot(z0, R, "o", color="cyan", markersize=8, markeredgecolor="black", zorder=5)
+        ax1.plot(z0, -R, "o", color="cyan", markersize=8, markeredgecolor="black", zorder=5)
+        ax1.text(z0, R, "×" if is_neg else "•", ha="center", va="center", fontsize=8, color="black", zorder=6)
+        ax1.text(z0, -R, "•" if is_neg else "×", ha="center", va="center", fontsize=8, color="black", zorder=6)
+
+    cbar = fig.colorbar(im, ax=ax1, label=r"$|\mathbf{B}|$ ($\mu\mathrm{T}$, log scale)")
+    ax1.set_title(f"Magnetic Field Lines ({n_coils} Coils, $d/R={spacing_ratio}$, $I={I}$ A)")
+    ax1.set_xlabel("Axial Position $z$ (m)")
+    ax1.set_ylabel("Radial Position $r$ (m)")
+    ax1.set_aspect("equal")
+
+    # Right: On-axis Bz(z) profile at r = 0
+    z_axis = np.linspace(-3.0, 3.0, 500)
+    _, Bz_axis, _ = multi_coil_bfield(
+        np.zeros_like(z_axis), z_axis, n_coils=n_coils, R=R, spacing_ratio=spacing_ratio, I=I, opposing=opposing
+    )
+    ax2.plot(z_axis, Bz_axis * 1e6, color="#d62728", linewidth=2)
+    ax2.set_title("On-Axis Field $B_z(z, r=0)$")
+    ax2.set_xlabel("Axial Position $z$ (m)")
+    ax2.set_ylabel(r"$B_z$ ($\mu\mathrm{T}$)")
+    ax2.grid(True, linestyle="--", alpha=0.5)
+
+    plt.tight_layout()
+    plt.show()
+
+if __name__ == "__main__":
+    main()
